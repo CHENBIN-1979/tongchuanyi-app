@@ -232,7 +232,7 @@ class SettingsActivity : Activity() {
 
         // ④ 导出日志
         col.addView(Button(this).apply {
-            text = "导出运行日志"; isAllCaps = false
+            text = "导出运行日志+录音"; isAllCaps = false
             setOnClickListener {
                 val name = "tongchuanyi-log-v${BuildConfig.APP_VERSION}-" +
                     java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US)
@@ -240,6 +240,10 @@ class SettingsActivity : Activity() {
                 val content = LogBuf.dump(this@SettingsActivity, BuildConfig.APP_VERSION)
                 val path = saveToDownloads(name, content)
                 toast("日志：$path")
+                // v0.5.6.3 取证录音同通道回传（measure 行 wav=<秒> 与之对齐）
+                val wav = AudioRec.latest(this@SettingsActivity)
+                if (wav != null) toast("录音：" + saveToDownloadsBin(wav.name, wav))
+                else toast("录音：无")
             }
         })
 
@@ -471,6 +475,28 @@ class SettingsActivity : Activity() {
                 }
             }
             else -> {}
+        }
+    }
+
+    private fun saveToDownloadsBin(name: String, src: java.io.File): String {
+        return try {
+            val base = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+            val resolver = contentResolver
+            runCatching { resolver.delete(base,
+                android.provider.MediaStore.MediaColumns.DISPLAY_NAME + "=?", arrayOf(name)) }
+            val vals = android.content.ContentValues().apply {
+                put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, name)
+                put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "audio/wav")
+                put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, "Download/")
+            }
+            val uri = resolver.insert(base, vals) ?: error("insert 失败")
+            resolver.openOutputStream(uri)?.use { out ->
+                src.inputStream().use { it.copyTo(out) } }
+            "Download/$name"
+        } catch (t: Throwable) {
+            val f = java.io.File(getExternalFilesDir(null), "dl-" + name)
+            runCatching { src.copyTo(f, overwrite = true) }
+            f.absolutePath
         }
     }
 

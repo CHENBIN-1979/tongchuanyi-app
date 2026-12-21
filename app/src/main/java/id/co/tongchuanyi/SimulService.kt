@@ -339,6 +339,13 @@ class SimulService : Service() {
                 LanEngine.configure("")
                 sessionLanAsr = false; sessionLanMt = false
             }
+            // v0.5.6.3 取证录音 + 路由摘要（路由规则落日志，导出即见装的是哪个版本逻辑）
+            AudioRec.open(applicationContext)
+            LogBuf.log("路由: LAN-asr=" + (if (sessionLanAsr) "id-only" else "off") +
+                " LAN-mt=" + (if (sessionLanMt) "终稿+重试" else "off") +
+                " 草稿=本地 sv-first=" +
+                (if (sessionAsrEngine == "zip-id+sv" ||
+                        (sessionAutoDir && SenseVoiceEngine.ready())) "on" else "off"))
             // v0.5.5 核簇绑定（时机=引擎 init 之前）：llama.cpp 的推理线程在
             // MtEngine.load 时于本线程派生并继承本线程亲和性 → 先绑 MT 簇再装 MT；
             // whisper 的计算线程在 whisper_full 时于 ASR worker 派生 → ASR worker
@@ -508,6 +515,7 @@ class SimulService : Service() {
         if (!sessionActive) return
         sessionActive = false
         stopFlag.set(true)
+        AudioRec.close()
         val gen = ++sessionGen
         val cth = captureThread
         val ws = asrWorkers
@@ -827,9 +835,10 @@ class SimulService : Service() {
             val statStr = if (st != null && st.size >= 4 && st[0] >= 0)
                 " enc=${st[0]}ms dec=${st[1]}ms samp=${st[2]}ms" +
                 if (st[3] > 0) " early_stop=${st[3]}" else "" else ""
+            val wavTag = AudioRec.appendSegment(seg)
             LogBuf.log("measure: asr audio=${audioMs}ms rms=" +
                 String.format(java.util.Locale.US, "%.4f", audioRms) +
-                " threads=$asrThreads asr=${asrMs}ms asr_q=${segQ.size} mt_q=${mtQ.size} w=$name bucket=$bucket$statStr" +
+                " threads=$asrThreads asr=${asrMs}ms asr_q=${segQ.size} mt_q=${mtQ.size} w=$name bucket=$bucket$statStr$wavTag" +
                 if (lanAsrPath) " engine=lan-asr" else
                 if (svDirect) " engine=sv-direct" else
                 if (sessionAsrEngine != "whisper") " engine=$sessionAsrEngine" else "")
@@ -1087,7 +1096,7 @@ class SimulService : Service() {
             LogBuf.log("draft 闸门跳过: ${partial.take(16)}→${out.take(16)}")
             return
         }
-        LogBuf.log("measure: draft chars=${partial.length} mt=${System.currentTimeMillis() - t0}ms mt_q=${mtQ.size}")
+        LogBuf.log("measure: draft chars=${partial.length} mt=${System.currentTimeMillis() - t0}ms mt_q=${mtQ.size} engine=local-mt")
         // 期间若有新 partial（seq 已超前），上屏的仍是这份旧草稿——下一轮 poll 空会
         // 立刻译新的覆盖，可接受（草稿行本来就是滚动刷新）。
         uiMsg { it.onDraft(LIVE_SEG, partial, out) }

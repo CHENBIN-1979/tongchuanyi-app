@@ -74,6 +74,28 @@ object LanSmoke {
                 val okE = neg == null && negMs < 6000
                 Log.i(TAG, "L-E unreachable=${if (neg == null) "null" else "NOT-NULL"} ${negMs}ms ok=$okE")
                 if (!okE) pass = false
+                // L-F AudioRec 真机集成：外部存储开录→写测试音频→close→验头/尺寸
+                val raw = File(context.filesDir, "smoke-zid-f32.raw")
+                if (raw.exists()) {
+                    AudioRec.open(context)
+                    val fa = FloatArray(raw.length().toInt() / 4)
+                    java.nio.ByteBuffer.wrap(raw.readBytes())
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        .asFloatBuffer().get(fa)
+                    AudioRec.appendSegment(fa)
+                    AudioRec.close()
+                    val bytes = AudioRec.latest(context)?.readBytes()
+                    val okF = bytes != null && bytes.size == 44 + fa.size * 2 &&
+                        String(bytes.copyOfRange(0, 4)) == "RIFF" &&
+                        String(bytes.copyOfRange(8, 12)) == "WAVE" &&
+                        String(bytes.copyOfRange(36, 40)) == "data" &&
+                        (((bytes[40].toInt() and 0xFF) or
+                                ((bytes[41].toInt() and 0xFF) shl 8) or
+                                ((bytes[42].toInt() and 0xFF) shl 16) or
+                                ((bytes[43].toInt() and 0xFF) shl 24)) == fa.size * 2)
+                    Log.i(TAG, "L-F audiorec ok=$okF size=${bytes?.size} exp=${44 + fa.size * 2}")
+                    if (!okF) pass = false
+                } else Log.i(TAG, "L-F audiorec skip (no raw)")
             } catch (t: Throwable) {
                 Log.i(TAG, "LAN-SMOKE exception: $t"); pass = false
             }
