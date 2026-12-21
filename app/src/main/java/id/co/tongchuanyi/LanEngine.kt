@@ -153,9 +153,14 @@ object LanEngine {
                     if (!line.startsWith("data: ")) continue
                     val payload = line.substring(6).trim()
                     if (payload == "[DONE]") break
-                    val delta = JSONObject(payload)
+                    // llama-server 流式首帧 delta={"role":"assistant","content":null}，
+                    // 而 Android org.json optString 会把 JSONNULL 转成字符串 "null"
+                    // ——真机 68/68 行译文带 "null" 前缀的根因（2026-12-21）。
+                    val d = JSONObject(payload)
                         .optJSONArray("choices")?.optJSONObject(0)
-                        ?.optJSONObject("delta")?.optString("content", "") ?: ""
+                        ?.optJSONObject("delta")
+                    val delta = if (d == null || d.isNull("content")) ""
+                        else d.optString("content", "")
                     if (delta.isNotEmpty()) { sb.append(delta); piece?.onPiece(delta, false) }
                 }
             }

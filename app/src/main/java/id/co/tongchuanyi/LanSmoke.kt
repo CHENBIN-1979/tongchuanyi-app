@@ -56,7 +56,10 @@ object LanSmoke {
                         "Contoh: \"Bak limbah penuh\" -> \"废料池满了\"\n\n" +
                         "Selamat pagi semua, hari ini kita mulai shift jam tujuh.", 64)
                     val ms = System.currentTimeMillis() - t0
-                    val okD = zh != null && zh.any { it.code in 0x4E00..0x9FFF }
+                    // !startsWith("null")=回归锚点：SSE 首帧 content:null 被 optString
+                    // 转成字符串 "null" 的真机 bug（v0.5.6.0 68/68 行中招）
+                    val okD = zh != null && zh.any { it.code in 0x4E00..0x9FFF } &&
+                        !zh.startsWith("null")
                     Log.i(TAG, "L-D translate ${ms}ms ok=$okD text=\"$zh\"")
                     if (!okD) pass = false   // content 恒空=reasoning_effort 失效，必查
                 }
