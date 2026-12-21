@@ -158,7 +158,13 @@ class SimulService : Service() {
     // v0.5.6.0 局域网模式：boot 线程探测成功后固化（跨会话污染纪律同 sessionUsePf——
     // worker 内不读 SP/LanEngine.host，一律用这两个会话级快照）。
     @Volatile private var sessionLanAsr = false
+    // v0.5.6.6 LAN 实时草稿开关（设置项 lanDraft，默认关）：关=LAN 会话只出终稿
+    // （不起 stream worker，手机最省电、屏幕最干净）；开=草稿链路在且草稿 MT 走
+    // 服务器（实测 260~400ms，对比本地 Q4 的 p50≈1s）。离线会话不受影响。
+    @Volatile private var sessionLanDraft = false
     @Volatile private var sessionLanMt = false
+    // v0.5.6.6 最近一次终稿上屏时刻（LAN 草稿防顶替闸门基准，见 translateDraft）。
+    @Volatile private var lastFinalAt = 0L
 
     private var segCounter = 0L
 
@@ -341,12 +347,23 @@ class SimulService : Service() {
                 LanEngine.configure("")
                 sessionLanAsr = false; sessionLanMt = false
             }
+            // v0.5.6.6 LAN 草稿开关：只有「LAN 可达 + 开关开」草稿 MT 才走服务器；
+            // 「LAN 可达 + 开关关」直接关草稿链路（sessionUseStream=false，stream
+            // worker 不起，草稿 MT 无从触发）；LAN 不可达时开关无意义，草稿照旧本地。
+            val lanDraftPref = sp.getBoolean("lanDraft", false)
+            sessionLanDraft = sessionLanMt && lanDraftPref
+            if (sessionLanMt && !lanDraftPref && sessionUseStream) {
+                sessionUseStream = false
+                LogBuf.log("LAN草稿=关 → 草稿链路停（只出终稿）")
+            }
             // v0.5.6.3 取证录音 + 路由摘要（路由规则落日志，导出即见装的是哪个版本逻辑）
             AudioRec.open(applicationContext)
             OpusEnc.init(applicationContext.cacheDir)
             LogBuf.log("路由: LAN-asr=" + (if (sessionLanAsr) "id-only" else "off") +
                 " LAN-mt=" + (if (sessionLanMt) "终稿+重试" else "off") +
-                " 草稿=本地 sv-first=" +
+                " 草稿=" + (if (!sessionUseStream) "off"
+                    else if (sessionLanDraft) "LAN" else "本地") +
+                " sv-first=" +
                 (if (sessionAsrEngine == "zip-id+sv" ||
                         (sessionAutoDir && SenseVoiceEngine.ready())) "on" else "off"))
             // v0.5.5 核簇绑定（时机=引擎 init 之前）：llama.cpp 的推理线程在
@@ -952,6 +969,7 @@ class SimulService : Service() {
         val jobTgt = if (sessionAutoDir) AutoDir.tgtOf(text) else ""
         if (!mtQ.offer(MtJob(segId, text, jobTgt))) {
             LogBuf.log("mtQueue 满→降级直出: $text")
+            lastFinalAt = System.currentTimeMillis()   // v0.5.6.6 草稿防顶替基准
             uiMsg { it.onSegment(segId, text, "（未译出）$text", true) }
         }
     }
@@ -1087,9 +1105,11 @@ class SimulService : Service() {
                 val snap = synchronized(draftSb) { draftSb.toString() }
                 val fb = snap.takeIf { it.isNotBlank() && LangGate.ok(trimmed, it, tgt) }
                     ?: "（未译出）$trimmed"
+                lastFinalAt = System.currentTimeMillis()   // v0.5.6.6 草稿防顶替基准
                 uiMsg { it.onSegment(segId, trimmed, fb, true) }
             } else {
                 LogBuf.log("行结果✓ ${trimmed.take(20)}→${final_.take(20)}")
+                lastFinalAt = System.currentTimeMillis()   // v0.5.6.6 草稿防顶替基准
                 uiMsg { it.onSegment(segId, trimmed, final_, false) }
             }
         }
@@ -1120,13 +1140,24 @@ class SimulService : Service() {
         // v0.5.6.2：草稿回本地引擎——LAN 草稿与终稿共抢服务端串行队列，
         // 慢草稿晚终稿 1s 上屏覆盖（真机 mt=9597ms 草稿 +「掺杂早期翻译」定罪）。
         // 草稿只是过渡显示，本地 Q4 48 token 够快；终稿/重试仍 LAN 优先。
-        val out = MtEngine.translatePrompt(prompt, maxTokens = 48)
+        // v0.5.6.6：lanDraft 开关开时草稿回 LAN（服务器 p50≈260ms vs 本地≈1s）。
+        // 防顶替闸门：草稿发起时间早于最近一次终稿上屏 → 完成后丢弃（旧草稿不许
+        // 再占屏）；mtWorker 单线程串行草稿/终稿，天然「同时只有一条草稿在途」。
+        val tStart = System.currentTimeMillis()
+        val lanDraftOut = if (sessionLanDraft) LanEngine.translate(prompt, maxTokens = 48) else null
+        if (sessionLanDraft && lanDraftOut == null) LogBuf.log("LAN草稿失败→本段本地")
+        val out = lanDraftOut ?: MtEngine.translatePrompt(prompt, maxTokens = 48)
         if (gen != sessionGen) return   // 译完会话已停：草稿不上屏
+        if (sessionLanDraft && lastFinalAt > tStart) {
+            LogBuf.log("draft 丢弃(早于最近终稿): ${partial.take(16)}")
+            return
+        }
         if (out.isBlank() || Echo.isEcho(partial, out) || !LangGate.ok(partial, out, tgt)) {
             LogBuf.log("draft 闸门跳过: ${partial.take(16)}→${out.take(16)}")
             return
         }
-        LogBuf.log("measure: draft chars=${partial.length} mt=${System.currentTimeMillis() - t0}ms mt_q=${mtQ.size} engine=local-mt")
+        LogBuf.log("measure: draft chars=${partial.length} mt=${System.currentTimeMillis() - t0}ms" +
+            " mt_q=${mtQ.size} engine=${if (lanDraftOut != null) "lan-mt" else "local-mt"}")
         // 期间若有新 partial（seq 已超前），上屏的仍是这份旧草稿——下一轮 poll 空会
         // 立刻译新的覆盖，可接受（草稿行本来就是滚动刷新）。
         uiMsg { it.onDraft(LIVE_SEG, partial, out) }

@@ -424,7 +424,9 @@ object VadSplit {
         // 连续 15s 不停顿时，这 15s 屏幕上一个字不出（auto 挡无 live 草稿），用户
         // 感知「卡住」。8s 硬切把无输出窗口砍半；段间上下文 prompt 已把前文带给
         // ASR/MT，切点译文能接上。
-        val maxSpeechMs: Int = 8_000,
+        // v0.5.6.6：8s→5s。LAN 模式默认关草稿后，长句中途屏幕完全静止，8s 的
+        // 无输出窗太长；5s 让终稿出得更勤（用户方案「断句 8s→5s」）。
+        val maxSpeechMs: Int = 5_000,
         // RTranslator 稳定版口径（Recorder.java:63 DEFAULT_PREV_VOICE_DURATION=1300）：
         // 语音起点往前多保 1.3s，防首字被切（真机"早上好"→"总部好"嫌疑之一=切头）。
         val speechPadMs: Int = 1300,

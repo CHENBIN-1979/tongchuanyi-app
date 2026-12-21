@@ -123,6 +123,18 @@ class SettingsActivity : Activity() {
             }
         }
         col.addView(wrap("局域网模式（PC 加速：识别=Whisper large-v3，翻译=Index-Translate Q8；不可达自动回落本地）", lanBtn))
+        // v0.5.6.6 LAN 实时草稿开关：关（默认）=说话中途屏幕不滚字，句子停顿后一次
+        // 出干净终稿，手机最省电；开=说话中途滚动草稿，草稿翻译走服务器（~0.3s）。
+        lanDraftBtn = Button(this).apply {
+            isAllCaps = false; minWidth = 0; minimumWidth = 0
+            setPadding(dp(14), dp(8), dp(14), dp(8)); textSize = 14f
+            setOnClickListener {
+                val nv = !sp.getBoolean("lanDraft", false)
+                sp.edit().putBoolean("lanDraft", nv).apply()
+                refreshLanLabels(); toast(if (nv) "LAN 实时草稿已开（重启会话生效）" else "LAN 实时草稿已关（重启会话生效）")
+            }
+        }
+        col.addView(wrap("LAN 实时草稿（开=说话中途滚动临时译文，由服务器翻译；关=只出定稿，更省电省屏）", lanDraftBtn))
         val lanHostRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         lanHostRow.addView(Button(this).apply {
             text = "服务器地址"; isAllCaps = false
@@ -259,14 +271,18 @@ class SettingsActivity : Activity() {
     private lateinit var pinBtn: Button
     private lateinit var pinLabelTv: TextView
     private lateinit var lanBtn: Button
+    private lateinit var lanDraftBtn: Button
     private lateinit var lanLabelTv: TextView
 
     private fun refreshLanLabels() {
         val on = sp.getBoolean("lanMode", false)
         applyBtnSelected(lanBtn, on)
         lanBtn.text = if (on) "局域网模式：开" else "局域网模式：关"
+        val dft = sp.getBoolean("lanDraft", false)
+        applyBtnSelected(lanDraftBtn, dft)
+        lanDraftBtn.text = if (dft) "LAN 实时草稿：开" else "LAN 实时草稿：关（默认）"
         val h = sp.getString("lanHost", "100.124.116.38") ?: "100.124.116.38"
-        lanLabelTv.text = "当前：模式=${if (on) "开" else "关"} 服务器=$h（改后重启会话生效；连不上自动本地）"
+        lanLabelTv.text = "当前：模式=${if (on) "开" else "关"} 草稿=${if (dft) "开" else "关"} 服务器=$h（改后重启会话生效；连不上自动本地）"
     }
 
     /** v0.2.2：选中态 = 绿底白字 16A34A；未选中 = 灰底深字 F3F4F6/374151（Material 浅蓝按 Android 原生不参与，全自定义）。 */
