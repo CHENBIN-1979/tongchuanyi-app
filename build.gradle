@@ -1,0 +1,12 @@
+// 同传译 — 根构建文件（复刻 wa-translate 工具链：AGP 8.7.0 + Kotlin 1.9.24 + aliyun 镜像）
+buildscript {
+    repositories {
+        maven { url 'https://maven.aliyun.com/repository/public' }
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:8.7.0'
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:1.9.24'
+    }
+}

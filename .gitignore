@@ -1,0 +1,16 @@
+build/
+.gradle/
+.cxx/
+__pycache__/
+local.properties
+keystore.properties
+*.apk
+*.zip
+release-*/
+
+# ---- 签名密钥（.jks 绝不入库）----
+keystore/*.jks
+
+# ---- 模型资产（已托管 GitHub CHENBIN-1979/tcy-models Releases，不入库）----
+deps/
+smoke-models/

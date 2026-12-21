@@ -1,0 +1,81 @@
+apply plugin: 'com.android.application'
+apply plugin: 'org.jetbrains.kotlin.android'
+
+android {
+    namespace 'id.co.tongchuanyi'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'id.co.tongchuanyi'
+        minSdk 29
+        targetSdk 35
+        versionCode 43
+        versionName "0.5.5.23"
+        // 同传译：arm64 真机 + x86_64 模拟器冒烟（与 wa-translate 同纪律）
+        ndk { abiFilters 'arm64-v8a', 'x86_64' }
+        buildConfigField 'String', 'APP_VERSION', "\"${versionName}\""
+        externalNativeBuild {
+            cmake {
+                // shim 静态链 STL（预编译 libllama 各自静态内联，跨库只传 C 字符串——WA 实证配置）
+                arguments '-DANDROID_STL=c++_static',
+                          // whisper 子构建：纯 CPU、静态、隐藏可见性由本文件后处理
+                          '-DBUILD_SHARED_LIBS=OFF',
+                          '-DCMAKE_POSITION_INDEPENDENT_CODE=ON',
+                          '-DGGML_NATIVE=OFF',
+                          '-DGGML_OPENMP=OFF',
+                          '-DGGML_BACKEND_DL=OFF',
+                          '-DGGML_LLAMAFILE=OFF',
+                          '-DGGML_CCACHE=OFF',
+                          '-DWHISPER_BUILD_TESTS=OFF',
+                          '-DWHISPER_BUILD_EXAMPLES=OFF',
+                          '-DWHISPER_BUILD_SERVER=OFF',
+                          '-DWHISPER_ALL_WARNINGS=OFF',
+                          '-DWHISPER_BUILD_IS_DEV=OFF'
+            }
+        }
+    }
+
+    ndkVersion '29.0.14206865'
+    externalNativeBuild {
+        cmake { path file('src/main/cpp/CMakeLists.txt'); version '3.22.1' }
+    }
+
+    buildFeatures { buildConfig true }
+
+    packaging {
+        // ggml dlopen 需扫描 nativeLibraryDir 下真实文件 → 强制 legacy 解压打包（WA 实证）
+        jniLibs { useLegacyPackaging = true }
+    }
+
+    signingConfigs {
+        release {
+            def ksProps = new Properties()
+            def ksFile = rootProject.file('keystore.properties')
+            if (ksFile.exists()) {
+                ksFile.withInputStream { ksProps.load(it) }
+                storeFile file(ksProps.getProperty('storeFile', '../keystore/wa-translate-release.jks'))
+                storePassword ksProps.getProperty('storePassword')
+                keyAlias ksProps.getProperty('keyAlias')
+                keyPassword ksProps.getProperty('keyPassword')
+            }
+        }
+    }
+
+    buildTypes {
+        debug {}
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.release
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = '17' }
+}
+
+dependencies {
+    // 零第三方依赖：纯平台 API（与 wa-translate 同纪律）
+}
