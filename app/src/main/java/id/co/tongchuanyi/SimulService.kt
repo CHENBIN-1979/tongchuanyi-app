@@ -751,11 +751,38 @@ class SimulService : Service() {
             // v0.5.6.0：LAN ASR 优先（服务端 large-v3，10dB 噪声 WER 14.4%→7.4% 实测）。
             // null=传输失败→本地链路兜底；""=服务端判无内容（合法结果，不回落）。
             // prompt=whisper initial_prompt（SimulPrompt 段间上下文），服务端同参消费。
-            val lanText = if (sessionLanAsr)
-                LanEngine.transcribe(seg, srcLang, prompt, audioMs) else null
-            if (sessionLanAsr && lanText == null) LogBuf.log("LAN-ASR 段失败→本段本地兜底")
-            val lanAsrPath = lanText != null
-            val transcript = lanText ?: when (sessionAsrEngine) {
+            // v0.5.6.2 LAN 路由修正（下午真机测试定罪）：
+            // ① zh 专属引擎（sensevoice/paraformer）不走 LAN——whisper large-v3
+            //   中文不如本地调校过的 SenseVoice，且 SimulPrompt 的 CJK 尾巴作
+            //   initial_prompt 喂 large-v3 = 回声污染（zh2id「中文听不准」根因）。
+            // ② 混合会话 SV 先行判中文（v0.5.5.3 B 纪律：whisper 都别白跑，LAN 更别）。
+            // ③ LAN 调用 prompt 恒 null：large-v3 不需要风格上下文，CJK 尾巴纯污染。
+            val lanEligible = sessionLanAsr && sessionAsrEngine != "sensevoice" &&
+                sessionAsrEngine != "paraformer"
+            val svGate = lanEligible && (sessionAsrEngine == "zip-id+sv" ||
+                (sessionAutoDir && SenseVoiceEngine.ready()))
+            var lanText: String? = null
+            var lanAsrPath = false
+            val transcript: String = if (svGate) {
+                val svFirst = SenseVoiceEngine.transcribe(seg, pfHotwords)
+                if (LangGate.cjkCount(svFirst) >= 2) { svDirect = true; svFirst }
+                else {
+                    lanText = LanEngine.transcribe(seg, srcLang, null, audioMs)
+                    if (lanText == null) LogBuf.log("LAN-ASR 段失败→本段本地兜底")
+                    lanAsrPath = lanText != null
+                    lanText ?: if (sessionAsrEngine == "zip-id+sv")
+                        ZipIdEngine.transcribe(seg).lowercase()
+                    else WhisperEngine.transcribe(seg, srcLang, asrThreads, -1, prompt)
+                }
+            } else if (lanEligible) {
+                lanText = LanEngine.transcribe(seg, srcLang, null, audioMs)
+                if (lanText == null) LogBuf.log("LAN-ASR 段失败→本段本地兜底")
+                lanAsrPath = lanText != null
+                lanText ?: when (sessionAsrEngine) {
+                    "zip-id" -> ZipIdEngine.transcribe(seg).lowercase()
+                    else -> WhisperEngine.transcribe(seg, srcLang, asrThreads, -1, prompt)
+                }
+            } else when (sessionAsrEngine) {
                 "paraformer" -> ParaformerEngine.transcribe(seg, pfHotwords)
                 "sensevoice" -> SenseVoiceEngine.transcribe(seg, pfHotwords)
                 "zip-id" -> ZipIdEngine.transcribe(seg).lowercase()
@@ -1051,8 +1078,10 @@ class SimulService : Service() {
         // v0.5.5.18：草稿 maxTokens 128→48（草稿=被终稿覆盖的过渡显示，够刷出
         // 一句短译文即可；扩写环烧预算的空间砍掉 2/3）。
         // v0.5.6.0：LAN 优先（草稿短，服务端一次 RTT 即出）。
-        val out = (if (sessionLanMt) LanEngine.translate(prompt, 48) else null)
-            ?: MtEngine.translatePrompt(prompt, maxTokens = 48)
+        // v0.5.6.2：草稿回本地引擎——LAN 草稿与终稿共抢服务端串行队列，
+        // 慢草稿晚终稿 1s 上屏覆盖（真机 mt=9597ms 草稿 +「掺杂早期翻译」定罪）。
+        // 草稿只是过渡显示，本地 Q4 48 token 够快；终稿/重试仍 LAN 优先。
+        val out = MtEngine.translatePrompt(prompt, maxTokens = 48)
         if (gen != sessionGen) return   // 译完会话已停：草稿不上屏
         if (out.isBlank() || Echo.isEcho(partial, out) || !LangGate.ok(partial, out, tgt)) {
             LogBuf.log("draft 闸门跳过: ${partial.take(16)}→${out.take(16)}")

@@ -29,6 +29,7 @@ object LanSmoke {
                 val host = File(context.filesDir, "smoke-lan-host.txt")
                     .readText().trim()
                 Log.i(TAG, "LAN-SMOKE host=$host")
+                LogBuf.log("LAN-SMOKE host=$host")
                 LanEngine.configure(host)
                 val asrOk = LanEngine.probe(LanEngine.ASR_PORT, 3000)
                 val mtOk = LanEngine.probe(LanEngine.MT_PORT, 3000)
@@ -77,6 +78,7 @@ object LanSmoke {
                 Log.i(TAG, "LAN-SMOKE exception: $t"); pass = false
             }
             Log.i(TAG, if (pass) "SMOKE-LAN PASS" else "SMOKE-LAN FAIL")
+            LogBuf.log(if (pass) "SMOKE-LAN PASS" else "SMOKE-LAN FAIL")
         }
     }
 }

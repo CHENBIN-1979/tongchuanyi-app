@@ -63,6 +63,7 @@ class MainActivity : Activity(), SimulService.Ui {
         buildUi()
         applyDirectionLabels()
         SimulService.running?.ui = this
+        LogBuf.attach(this)
         TcySmoke.maybeRun(this)
         LanSmoke.maybeRun(this)
         uiCardSmoke()   // AVD-only: intent extra 触发假字幕卡，真机正常启动永不跑

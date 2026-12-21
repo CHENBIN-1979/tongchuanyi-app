@@ -20,13 +20,43 @@ object LogBuf {
     private val fmt = SimpleDateFormat("MM-dd HH:mm:ss.SSS", Locale.US)
     val startedAt = System.currentTimeMillis()
 
+    // v0.5.6.2：逐行落盘 + 启动回灌。教训=下午真机测试日志随进程重启清零
+    // （导出只剩 0/3000），onDestroy 紧急落盘兜不住被系统强杀的场景。
+    private var fileOut: java.io.Writer? = null
+
+    @Synchronized
+    fun attach(context: Context) {
+        if (fileOut != null) return
+        runCatching {
+            val dir = context.getExternalFilesDir(null) ?: context.filesDir
+            val f = java.io.File(dir, "tcy-log-ring.txt")
+            if (f.exists() && f.length() > 0) {
+                val tail = f.readLines().takeLast(MAX)
+                if (tail.isNotEmpty()) {
+                    q.addAll(tail)
+                    while (q.size > MAX) q.removeFirst()
+                    q.addLast(fmt.format(Date()) + "  —— 回灌上次进程日志 ${tail.size} 行（跨重启保留）——")
+                }
+                if (f.length() > 4_000_000) {
+                    // 超 4MB：用环形内容重写文件（滚动截断）
+                    java.io.FileWriter(f, false).use { w ->
+                        q.forEach { w.write(it); w.write("\n") }
+                    }
+                }
+            }
+            fileOut = java.io.BufferedWriter(java.io.FileWriter(f, true))
+        }
+    }
+
     private val counters = LinkedHashMap<String, Int>()
     private fun bump(k: String) { counters[k] = (counters[k] ?: 0) + 1 }
 
     @Synchronized
     fun log(msg: String) {
-        q.addLast(fmt.format(Date()) + "  " + msg)
+        val line = fmt.format(Date()) + "  " + msg
+        q.addLast(line)
         if (q.size > MAX) q.removeFirst()
+        runCatching { fileOut?.apply { write(line); write("\n"); flush() } }
         when {
             msg.startsWith("段闭合") -> bump("语音段")
             msg.startsWith("段拒收") -> bump("转写拒收")
