@@ -153,6 +153,10 @@ class SimulService : Service() {
     // worker 不得用 ZipIdEngine.ready() 判方向。
     @Volatile private var sessionZid = false
     @Volatile private var sessionStreamId = false
+    // v0.5.6.0 局域网模式：boot 线程探测成功后固化（跨会话污染纪律同 sessionUsePf——
+    // worker 内不读 SP/LanEngine.host，一律用这两个会话级快照）。
+    @Volatile private var sessionLanAsr = false
+    @Volatile private var sessionLanMt = false
 
     private var segCounter = 0L
 
@@ -321,6 +325,20 @@ class SimulService : Service() {
         // 在 join 采集线程后释放——capture 是 vad 唯一使用者，join 后即安全。
         bootThread = Thread {
             val t0 = System.currentTimeMillis()
+            // v0.5.6.0 局域网模式探测（boot 最前，引擎装载之前）：探测失败不判死
+            // 会话——sessionLan* 保持 false=行为完全同 v0.5.5.23 纯本地链路。
+            val lanOn = sp.getBoolean("lanMode", false)
+            val lanHost = (sp.getString("lanHost", "") ?: "").trim()
+            if (lanOn && lanHost.isNotEmpty()) {
+                LanEngine.configure(lanHost)
+                sessionLanAsr = LanEngine.probe(LanEngine.ASR_PORT)
+                sessionLanMt = LanEngine.probe(LanEngine.MT_PORT)
+                LogBuf.log("LAN模式 host=$lanHost asr=$sessionLanAsr mt=$sessionLanMt" +
+                    if (!sessionLanAsr && !sessionLanMt) "（不可达→本地链路）" else "")
+            } else {
+                LanEngine.configure("")
+                sessionLanAsr = false; sessionLanMt = false
+            }
             // v0.5.5 核簇绑定（时机=引擎 init 之前）：llama.cpp 的推理线程在
             // MtEngine.load 时于本线程派生并继承本线程亲和性 → 先绑 MT 簇再装 MT；
             // whisper 的计算线程在 whisper_full 时于 ASR worker 派生 → ASR worker
@@ -466,8 +484,14 @@ class SimulService : Service() {
             val st = Thread { streamWorkerLoop(newStream, gen) }.apply { name = "tcy-stream" }
             streamThread = st; st.start()
         }
+        val lanTag = when {
+            sessionLanAsr && sessionLanMt -> "·LAN全速"
+            sessionLanAsr -> "·LAN:ASR"
+            sessionLanMt -> "·LAN:MT"
+            else -> ""
+        }
         uiMsg { it.onEngineState("会话中（方向：${when (direction) {
-            "id2zh" -> "印尼语→中文"; "zh2id" -> "中文→印尼语"; else -> "双向自动" }}）") }
+            "id2zh" -> "印尼语→中文"; "zh2id" -> "中文→印尼语"; else -> "双向自动" }}$lanTag）") }
     }
 
     /**
@@ -724,7 +748,14 @@ class SimulService : Service() {
             // sessionUsePf 但不复用该 flag：zid 仍走 measure 的 engine= 标注）。
             // 输出恒全大写（zipformer 词表特性），lowercase 归一后喂 MT——与
             // maleo whisper（恒小写）分布一致，few-shot prompt 无需改。
-            val transcript = when (sessionAsrEngine) {
+            // v0.5.6.0：LAN ASR 优先（服务端 large-v3，10dB 噪声 WER 14.4%→7.4% 实测）。
+            // null=传输失败→本地链路兜底；""=服务端判无内容（合法结果，不回落）。
+            // prompt=whisper initial_prompt（SimulPrompt 段间上下文），服务端同参消费。
+            val lanText = if (sessionLanAsr)
+                LanEngine.transcribe(seg, srcLang, prompt, audioMs) else null
+            if (sessionLanAsr && lanText == null) LogBuf.log("LAN-ASR 段失败→本段本地兜底")
+            val lanAsrPath = lanText != null
+            val transcript = lanText ?: when (sessionAsrEngine) {
                 "paraformer" -> ParaformerEngine.transcribe(seg, pfHotwords)
                 "sensevoice" -> SenseVoiceEngine.transcribe(seg, pfHotwords)
                 "zip-id" -> ZipIdEngine.transcribe(seg).lowercase()
@@ -760,17 +791,19 @@ class SimulService : Service() {
             // v0.2.7：分桶窗桶号（与 transcribe 内同一决策，纯算术无副作用）
             // v0.5.5.16：zip-id 无分桶/无 whisper 统计（engine≠whisper 全跳过）。
             val zipPath = sessionAsrEngine == "zip-id" || sessionAsrEngine == "zip-id+sv"
-            val bucket = if (!usePf && !zipPath && WhisperEngine.windowFrames > 0)
+            val bucket = if (!usePf && !zipPath && !lanAsrPath && WhisperEngine.windowFrames > 0)
                 AsrBucket.pick(pcm.size, WhisperEngine.windowFrames) else 0
             // v0.5.5.11 B：native enc/dec/samp 拆分 + early-stop 次数进导出日志
             // （logcat-only 的 measure/WHISPER_LOG 真机取证拿不到——教训同 WA）。
-            val st = if (!usePf && !svDirect && !zipPath) WhisperEngine.lastStats() else null
+            val st = if (!usePf && !svDirect && !zipPath && !lanAsrPath)
+                WhisperEngine.lastStats() else null
             val statStr = if (st != null && st.size >= 4 && st[0] >= 0)
                 " enc=${st[0]}ms dec=${st[1]}ms samp=${st[2]}ms" +
                 if (st[3] > 0) " early_stop=${st[3]}" else "" else ""
             LogBuf.log("measure: asr audio=${audioMs}ms rms=" +
                 String.format(java.util.Locale.US, "%.4f", audioRms) +
                 " threads=$asrThreads asr=${asrMs}ms asr_q=${segQ.size} mt_q=${mtQ.size} w=$name bucket=$bucket$statStr" +
+                if (lanAsrPath) " engine=lan-asr" else
                 if (svDirect) " engine=sv-direct" else
                 if (sessionAsrEngine != "whisper") " engine=$sessionAsrEngine" else "")
             if (gen != sessionGen) return   // 推理回来发现会话已停：不再上屏/入队
@@ -966,14 +999,21 @@ class SimulService : Service() {
             }
             val tMt = System.currentTimeMillis()
             // v0.5.5.17：终稿按输入长度封顶 decode 预算（扩写/复读环烧不掉 20s+）
-            val out = MtEngine.translatePrompt(prompt, maxTokens =
-                LocalPrompt.mtTokenBudget(trimmed.length, tgt == "id"), piece = listener)
+            val budget = LocalPrompt.mtTokenBudget(trimmed.length, tgt == "id")
+            // v0.5.6.0：LAN MT 优先（服务端 Q8_0，decode 数倍于手机；null=本地兜底）。
+            // 半路失败时 listener 已推过部分草稿，本地重跑会整段覆盖——草稿语义可接受。
+            val lanOut = if (sessionLanMt)
+                LanEngine.translate(prompt, budget, piece = listener) else null
+            if (sessionLanMt && lanOut == null) LogBuf.log("LAN-MT 段失败→本段本地兜底")
+            val lanMtPath = lanOut != null
+            val out = lanOut ?: MtEngine.translatePrompt(prompt, maxTokens = budget, piece = listener)
             // v0.5.5.18 插桩：native 拆分 pre/dec=decode 前缀复用与逐token耗时，
             // skip/prompt=KV 复用命中度（skip≈prompt 全长=前缀全复用；skip=0=每段
-            // 全量重灌）。真机 2.4s 固定开销定位靠这一行裁决。
-            val st = MtEngine.lastStats
+            // 全量重灌）。真机 2.4s 固定开销定位靠这一行裁决。LAN 路径无 native 统计。
+            val st = if (lanMtPath) longArrayOf(-1, -1, -1, -1, -1) else MtEngine.lastStats
             LogBuf.log("measure: mt chars=${trimmed.length} mt=${System.currentTimeMillis() - tMt}ms mt_q=${mtQ.size}" +
-                " pre=${st[0]}ms dec=${st[1]}ms tok=${st[2]} skip=${st[3]}/${st[4]}")
+                " pre=${st[0]}ms dec=${st[1]}ms tok=${st[2]} skip=${st[3]}/${st[4]}" +
+                if (lanMtPath) " engine=lan-mt" else "")
             if (gen != sessionGen) return
             val final_ = gateAndRetry(trimmed, out, tgt, useDict, prompt)
             if (final_ == null) {
@@ -1010,7 +1050,9 @@ class SimulService : Service() {
         val t0 = System.currentTimeMillis()
         // v0.5.5.18：草稿 maxTokens 128→48（草稿=被终稿覆盖的过渡显示，够刷出
         // 一句短译文即可；扩写环烧预算的空间砍掉 2/3）。
-        val out = MtEngine.translatePrompt(prompt, maxTokens = 48)
+        // v0.5.6.0：LAN 优先（草稿短，服务端一次 RTT 即出）。
+        val out = (if (sessionLanMt) LanEngine.translate(prompt, 48) else null)
+            ?: MtEngine.translatePrompt(prompt, maxTokens = 48)
         if (gen != sessionGen) return   // 译完会话已停：草稿不上屏
         if (out.isBlank() || Echo.isEcho(partial, out) || !LangGate.ok(partial, out, tgt)) {
             LogBuf.log("draft 闸门跳过: ${partial.take(16)}→${out.take(16)}")
@@ -1028,8 +1070,12 @@ class SimulService : Service() {
         gateOne(src, out, target, dictUsed)?.let { return it }
         if (out.isNotBlank()) {
             LogBuf.log("本地闸门拒→采样重试: ${src.take(24)}")
-            val retry = MtEngine.translatePrompt(prompt, MtEngine.OFFICIAL_TEMP, 0L,
-                maxTokens = LocalPrompt.mtTokenBudget(src.length, target == "id"))
+            // v0.5.6.0：重试同走 LAN 优先（temp=官方采样参数）
+            val retryBudget = LocalPrompt.mtTokenBudget(src.length, target == "id")
+            val retry = (if (sessionLanMt)
+                    LanEngine.translate(prompt, retryBudget, MtEngine.OFFICIAL_TEMP) else null)
+                ?: MtEngine.translatePrompt(prompt, MtEngine.OFFICIAL_TEMP, 0L,
+                    maxTokens = retryBudget)
             gateOne(src, retry, target, dictUsed)?.let {
                 LogBuf.log("采样重试成功: ${src.take(24)}"); return it
             }

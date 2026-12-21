@@ -110,6 +110,59 @@ class SettingsActivity : Activity() {
         this.pinBtn = pinBtn
         refreshPinLabel()
 
+        // ②.a.quater 局域网模式（v0.5.6.0）：终稿识别+翻译走 PC(RTX3060) 上的
+        // tcy-asr(whisper large-v3)/tcy-mt(Index-Translate-2B Q8)，同网段/Tailscale 可达即可。
+        // 断网/超时自动回落本地引擎（30s 熔断半开重试），本地模型照常装载不受影响。
+        lanBtn = Button(this).apply {
+            isAllCaps = false; minWidth = 0; minimumWidth = 0
+            setPadding(dp(14), dp(8), dp(14), dp(8)); textSize = 14f
+            setOnClickListener {
+                val nv = !sp.getBoolean("lanMode", false)
+                sp.edit().putBoolean("lanMode", nv).apply()
+                refreshLanLabels(); toast(if (nv) "局域网模式已开（重启会话生效）" else "局域网模式已关（重启会话生效）")
+            }
+        }
+        col.addView(wrap("局域网模式（PC 加速：识别=Whisper large-v3，翻译=Index-Translate Q8；不可达自动回落本地）", lanBtn))
+        val lanHostRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        lanHostRow.addView(Button(this).apply {
+            text = "服务器地址"; isAllCaps = false
+            setOnClickListener {
+                val et = android.widget.EditText(this@SettingsActivity)
+                val d = sp.getString("lanHost", "100.124.116.38") ?: "100.124.116.38"
+                et.setText(d); et.setSelection(d.length)
+                et.inputType = android.text.InputType.TYPE_CLASS_TEXT
+                android.app.AlertDialog.Builder(this@SettingsActivity)
+                    .setTitle("局域网服务器（Tailscale/LAN IP，端口固定 8092/8093）")
+                    .setView(et)
+                    .setPositiveButton("保存") { _, _ ->
+                        sp.edit().putString("lanHost", et.text.toString().trim()).apply()
+                        refreshLanLabels(); toast("服务器=${et.text}（重启会话生效）")
+                    }.setNegativeButton("取消", null).show()
+            }
+        })
+        lanHostRow.addView(Button(this).apply {
+            text = "测试连接"; isAllCaps = false
+            setOnClickListener {
+                val h = (sp.getString("lanHost", "") ?: "").trim()
+                if (h.isEmpty()) { toast("先填服务器地址"); return@setOnClickListener }
+                toast("测试中…")
+                Thread {
+                    val asr = LanEngine.probe(LanEngine.ASR_PORT.let { LanEngine.configure(h); it })
+                    val mt = LanEngine.probe(LanEngine.MT_PORT)
+                    runOnUiThread {
+                        toast(if (asr && mt) "✔ 识别+翻译服务在线 ($h)"
+                             else if (asr) "⚠ 仅识别在线 ($h)"
+                             else if (mt) "⚠ 仅翻译在线 ($h)"
+                             else "✘ 都连不上——检查 PC 服务(tcy-asr/tcy-mt)与 Tailscale")
+                    }
+                }.start()
+            }
+        })
+        col.addView(wrap("服务器（手机与 PC 需在同一个 Tailscale 网或同一 WiFi）", lanHostRow))
+        lanLabelTv = TextView(this).apply { textSize = 13f; setTextColor(0xFF6B7280.toInt()) }
+        col.addView(lanLabelTv)
+        refreshLanLabels()
+
         // ② 线程（按钮行横向可滚动，防 6 挡溢出屏幕）
         // v0.2.2：存 id→Button 映射，refreshThreadLabels 刷背景色——选中的绿底白字，未选中灰底深字
         val mtBtns = LinkedHashMap<Int, Button>()
@@ -201,6 +254,16 @@ class SettingsActivity : Activity() {
     private lateinit var srcBtns: Map<Int, Button>
     private lateinit var pinBtn: Button
     private lateinit var pinLabelTv: TextView
+    private lateinit var lanBtn: Button
+    private lateinit var lanLabelTv: TextView
+
+    private fun refreshLanLabels() {
+        val on = sp.getBoolean("lanMode", false)
+        applyBtnSelected(lanBtn, on)
+        lanBtn.text = if (on) "局域网模式：开" else "局域网模式：关"
+        val h = sp.getString("lanHost", "100.124.116.38") ?: "100.124.116.38"
+        lanLabelTv.text = "当前：模式=${if (on) "开" else "关"} 服务器=$h（改后重启会话生效；连不上自动本地）"
+    }
 
     /** v0.2.2：选中态 = 绿底白字 16A34A；未选中 = 灰底深字 F3F4F6/374151（Material 浅蓝按 Android 原生不参与，全自定义）。 */
     private fun applyBtnSelected(btn: Button, selected: Boolean) {
