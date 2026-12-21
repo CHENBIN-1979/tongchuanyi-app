@@ -86,7 +86,11 @@ object LanEngine {
         if (!asrAvailable()) return null
         var conn: HttpURLConnection? = null
         return try {
-            val wav = pcm.toWavBytes()
+            // v0.5.6.4：Opus 压缩优先（1/8 上行），编码失败回落 WAV
+            val opus = OpusEnc.encode(pcm)
+            val audio = opus ?: pcm.toWavBytes()
+            val fname = if (opus != null) "seg.ogg" else "seg.wav"
+            val ctype = if (opus != null) "audio/ogg" else "audio/wav"
             val boundary = "tcy-" + System.nanoTime()
             conn = URL("http://$host:$ASR_PORT/asr").openConnection() as HttpURLConnection
             conn.requestMethod = "POST"
@@ -98,8 +102,8 @@ object LanEngine {
                 wform(os, boundary, "language", if (lang == "auto") "" else lang)
                 wform(os, boundary, "prompt", prompt ?: "")
                 os.write(("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; " +
-                        "filename=\"seg.wav\"\r\nContent-Type: audio/wav\r\n\r\n").toByteArray())
-                os.write(wav)
+                        "filename=\"$fname\"\r\nContent-Type: $ctype\r\n\r\n").toByteArray())
+                os.write(audio)
                 os.write("\r\n".toByteArray())
                 os.write(("--$boundary--\r\n").toByteArray())
             }

@@ -341,6 +341,7 @@ class SimulService : Service() {
             }
             // v0.5.6.3 取证录音 + 路由摘要（路由规则落日志，导出即见装的是哪个版本逻辑）
             AudioRec.open(applicationContext)
+            OpusEnc.init(applicationContext.cacheDir)
             LogBuf.log("路由: LAN-asr=" + (if (sessionLanAsr) "id-only" else "off") +
                 " LAN-mt=" + (if (sessionLanMt) "终稿+重试" else "off") +
                 " 草稿=本地 sv-first=" +

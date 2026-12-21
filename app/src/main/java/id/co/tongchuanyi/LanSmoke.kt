@@ -96,6 +96,51 @@ object LanSmoke {
                     Log.i(TAG, "L-F audiorec ok=$okF size=${bytes?.size} exp=${44 + fa.size * 2}")
                     if (!okF) pass = false
                 } else Log.i(TAG, "L-F audiorec skip (no raw)")
+                // L-G Opus 上行链路（v0.5.6.4）：编码 8.6s 噪声音频→POST /asr→应得印尼文
+                if (raw.exists()) {
+                    OpusEnc.init(context.cacheDir)
+                    val fa2 = FloatArray(raw.length().toInt() / 4)
+                    java.nio.ByteBuffer.wrap(raw.readBytes())
+                        .order(java.nio.ByteOrder.LITTLE_ENDIAN)
+                        .asFloatBuffer().get(fa2)
+                    val te = System.currentTimeMillis()
+                    val opus = OpusEnc.encode(fa2)
+                    val encMs = System.currentTimeMillis() - te
+                    val okG: Boolean
+                    var gTxt = ""
+                    if (opus == null) {
+                        okG = false
+                    } else {
+                        val tf = java.io.File(context.cacheDir, "lg.ogg")
+                        tf.writeBytes(opus)
+                        val bnd = "lgsmoke"
+                        val body = ("--$bnd\r\nContent-Disposition: form-data; " +
+                            "name=\"file\"; filename=\"lg.ogg\"\r\n" +
+                            "Content-Type: audio/ogg\r\n\r\n").toByteArray() + opus +
+                            ("\r\n--$bnd\r\nContent-Disposition: form-data; " +
+                            "name=\"language\"\r\n\r\nid\r\n--$bnd--\r\n").toByteArray()
+                        val conn = java.net.URL("http://$host:${LanEngine.ASR_PORT}/asr")
+                            .openConnection() as java.net.HttpURLConnection
+                        conn.requestMethod = "POST"
+                        conn.connectTimeout = 3000
+                        conn.readTimeout = 30000
+                        conn.doOutput = true
+                        conn.setRequestProperty("Content-Type",
+                            "multipart/form-data; boundary=$bnd")
+                        conn.outputStream.use { it.write(body) }
+                        val code = conn.responseCode
+                        val rj = if (code == 200)
+                            org.json.JSONObject(conn.inputStream.bufferedReader().readText())
+                        else null
+                        gTxt = rj?.optString("text", "")?.take(40) ?: "http$code"
+                        okG = rj != null && gTxt.any { it in 'a'..'z' }
+                        conn.disconnect()
+                        tf.delete()
+                    }
+                    Log.i(TAG, "L-G opus ok=$okG enc=${encMs}ms bytes=${opus?.size} " +
+                        "wav等价=${raw.length()} text=\"$gTxt\"")
+                    if (!okG) pass = false
+                }
             } catch (t: Throwable) {
                 Log.i(TAG, "LAN-SMOKE exception: $t"); pass = false
             }
