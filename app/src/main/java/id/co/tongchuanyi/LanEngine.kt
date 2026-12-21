@@ -123,6 +123,40 @@ object LanEngine {
         } finally { runCatching { conn?.disconnect() } }
     }
 
+    /** v0.5.6.5 语言探针（zh2id 忽略印尼语段）：返回服务器 auto 判定的 ISO 语言码；
+     *  null=失败（fail-open，调用方不丢段）。辅助链路：不计熔断计数，失败绝不拖累主 ASR。 */
+    fun detectLanguage(pcm: FloatArray): String? {
+        if (!asrAvailable()) return null
+        var conn: HttpURLConnection? = null
+        return try {
+            val opus = OpusEnc.encode(pcm)
+            val audio = opus ?: pcm.toWavBytes()
+            val fname = if (opus != null) "lid.ogg" else "lid.wav"
+            val ctype = if (opus != null) "audio/ogg" else "audio/wav"
+            val boundary = "tcy-l" + System.nanoTime()
+            conn = URL("http://$host:$ASR_PORT/asr").openConnection() as HttpURLConnection
+            conn.requestMethod = "POST"
+            conn.connectTimeout = 1500
+            conn.readTimeout = 5000
+            conn.doOutput = true
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+            conn.outputStream.use { os: OutputStream ->
+                wform(os, boundary, "language", "")
+                wform(os, boundary, "prompt", "")
+                os.write(("--$boundary\r\nContent-Disposition: form-data; name=\"file\"; " +
+                        "filename=\"$fname\"\r\nContent-Type: $ctype\r\n\r\n").toByteArray())
+                os.write(audio)
+                os.write("\r\n".toByteArray())
+                os.write(("--$boundary--\r\n").toByteArray())
+            }
+            if (conn.responseCode != 200) null
+            else JSONObject(conn.bodyText()).optString("language", "").ifEmpty { null }
+        } catch (t: Throwable) {
+            Log.i(TAG, "LID 探针失败: $t")
+            null
+        } finally { runCatching { conn?.disconnect() } }
+    }
+
     // ---------------- MT ----------------
     /** 返回 null=传输失败（调用方回退 MtEngine）；piece 语义同 MtEngine.PieceListener。 */
     fun translate(prompt: String, maxTokens: Int, temp: Float = 0f,

@@ -323,6 +323,14 @@ class MainActivity : Activity(), SimulService.Ui {
         sv?.post { sv.fullScroll(View.FOCUS_DOWN) }
     }
 
+    // v0.5.6.5 非源语言段被忽略 → 撤 live 草稿卡（乱码草稿不留屏）。
+    override fun onLiveClear() {
+        mainH.post {
+            liveCard?.let { runCatching { flowBox.removeView(it.view) } }
+            liveCard = null
+        }
+    }
+
     override fun onEngineState(state: String) {
         mainH.post {
             syncSessionUi()

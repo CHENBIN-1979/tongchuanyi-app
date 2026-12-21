@@ -141,6 +141,30 @@ object LanSmoke {
                         "wav等价=${raw.length()} text=\"$gTxt\"")
                     if (!okG) pass = false
                 }
+                // L-H 语言探针（v0.5.6.5，zh2id 忽略印尼段的判据链路）：
+                // 中文音频应判 zh、印尼音频应判 id。缺 smoke-zh-f32.raw 时跳过。
+                // L-E 把 host 改去了不可达地址，先恢复（L-G 用的是裸 URL 不受影响）。
+                LanEngine.configure(host)
+                val zhRaw = File(context.filesDir, "smoke-zh-f32.raw")
+                if (zhRaw.exists() && raw.exists()) {
+                    val fz = zhRaw.readBytes()
+                    val fzp = FloatArray(fz.size / 4) {
+                        java.nio.ByteBuffer.wrap(fz, it * 4, 4)
+                            .order(java.nio.ByteOrder.LITTLE_ENDIAN).float
+                    }
+                    val idBytes = raw.readBytes()
+                    val idp = FloatArray(idBytes.size / 4) {
+                        java.nio.ByteBuffer.wrap(idBytes, it * 4, 4)
+                            .order(java.nio.ByteOrder.LITTLE_ENDIAN).float
+                    }
+                    val tp = System.currentTimeMillis()
+                    val detZh = LanEngine.detectLanguage(fzp)
+                    val detId = LanEngine.detectLanguage(idp)
+                    val okH = detZh == "zh" && detId == "id"
+                    Log.i(TAG, "L-H lid ok=$okH zh->$detZh id->$detId " +
+                        "${System.currentTimeMillis() - tp}ms")
+                    if (!okH) pass = false
+                } else Log.i(TAG, "L-H lid skip (no zh raw)")
             } catch (t: Throwable) {
                 Log.i(TAG, "LAN-SMOKE exception: $t"); pass = false
             }

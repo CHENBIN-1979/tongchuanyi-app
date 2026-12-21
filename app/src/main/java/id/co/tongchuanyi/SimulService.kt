@@ -65,6 +65,8 @@ class SimulService : Service() {
         fun onDraft(segId: Long, src: String, draft: String)
         fun onSegment(segId: Long, src: String, trans: String, failed: Boolean)
         fun onEngineState(state: String)
+        /** v0.5.6.5 非源语言段被忽略 → 撤掉 live 草稿卡（乱码草稿不留屏）。 */
+        fun onLiveClear()
     }
     @Volatile var ui: Ui? = null
 
@@ -693,6 +695,10 @@ class SimulService : Service() {
     private fun asrWorkerLoop(name: String, segQ: ArrayBlockingQueue<FloatArray>,
                               mtQ: ArrayBlockingQueue<MtJob>, gen: Long) {
         val srcLang = when (direction) { "id2zh" -> "id"; "zh2id" -> "zh"; else -> "auto" }
+        // v0.5.6.5 非源语言忽略（用户：id2zh 说中文别翻）：LAN 侧 id2zh 改发 auto，
+        // 中文语音→服务器返回中文文本（实测 zh 置信 0.999，比强制 id 的幻觉快 4 倍），
+        // 客户端见汉字整段丢弃。本地兜底仍用 srcLang（small-id 锁 id，行为不变）。
+        val lanLang = if (direction == "id2zh") "auto" else srcLang
         // v0.5.5.18 碎段合并缓冲（单 worker 循环内私有状态，无锁）：
         // segId/文本/入缓冲时刻。终稿队列为空时才可能攒；flush=出卡+入队。
         var pendId = 0L
@@ -772,11 +778,12 @@ class SimulService : Service() {
                 (sessionAutoDir && SenseVoiceEngine.ready()))
             var lanText: String? = null
             var lanAsrPath = false
+            var zhProbeId = false   // v0.5.6.5 zh2id 印尼语忽略探针结果
             val transcript: String = if (svGate) {
                 val svFirst = SenseVoiceEngine.transcribe(seg, pfHotwords)
                 if (LangGate.cjkCount(svFirst) >= 2) { svDirect = true; svFirst }
                 else {
-                    lanText = LanEngine.transcribe(seg, srcLang, null, audioMs)
+                    lanText = LanEngine.transcribe(seg, lanLang, null, audioMs)
                     if (lanText == null) LogBuf.log("LAN-ASR 段失败→本段本地兜底")
                     lanAsrPath = lanText != null
                     lanText ?: if (sessionAsrEngine == "zip-id+sv")
@@ -784,7 +791,7 @@ class SimulService : Service() {
                     else WhisperEngine.transcribe(seg, srcLang, asrThreads, -1, prompt)
                 }
             } else if (lanEligible) {
-                lanText = LanEngine.transcribe(seg, srcLang, null, audioMs)
+                lanText = LanEngine.transcribe(seg, lanLang, null, audioMs)
                 if (lanText == null) LogBuf.log("LAN-ASR 段失败→本段本地兜底")
                 lanAsrPath = lanText != null
                 lanText ?: when (sessionAsrEngine) {
@@ -793,7 +800,16 @@ class SimulService : Service() {
                 }
             } else when (sessionAsrEngine) {
                 "paraformer" -> ParaformerEngine.transcribe(seg, pfHotwords)
-                "sensevoice" -> SenseVoiceEngine.transcribe(seg, pfHotwords)
+                "sensevoice" -> {
+                    // v0.5.6.5 zh2id 印尼语忽略：SenseVoice 锁 language=zh，说印尼文
+                    // 同样硬编出流利中文乱码，文本判据无效 → 拿段头 3s 让服务器 auto
+                    // 判语言（opus ~12KB，~0.5s）。判 id=忽略；失败 fail-open 不丢。
+                    if (direction == "zh2id" && sessionLanAsr) {
+                        val head = if (seg.size > 48000) seg.copyOfRange(0, 48000) else seg
+                        zhProbeId = LanEngine.detectLanguage(head) == "id"
+                    }
+                    SenseVoiceEngine.transcribe(seg, pfHotwords)
+                }
                 "zip-id" -> ZipIdEngine.transcribe(seg).lowercase()
                 "zip-id+sv" -> {
                     val svFirst = SenseVoiceEngine.transcribe(seg, pfHotwords)
@@ -844,6 +860,19 @@ class SimulService : Service() {
                 if (svDirect) " engine=sv-direct" else
                 if (sessionAsrEngine != "whisper") " engine=$sessionAsrEngine" else "")
             if (gen != sessionGen) return   // 推理回来发现会话已停：不再上屏/入队
+            // v0.5.6.5 非源语言忽略（用户：id2zh 说中文别翻，zh2id 说印尼文别翻）：
+            // id2zh=LAN auto 返回的文本含汉字即丢；zh2id=服务器探针判 id 即丢。
+            // 两条路都清掉 live 草稿卡（中文/印尼语音期间闪现的乱码草稿不留屏）。
+            if (direction == "id2zh" && LangGate.cjkCount(transcriptOut) >= 2) {
+                LogBuf.log("中文段忽略(id2zh): ${transcriptOut.take(20)}")
+                uiMsg { it.onLiveClear() }
+                continue
+            }
+            if (zhProbeId) {
+                LogBuf.log("印尼段忽略(zh2id): ${transcriptOut.take(20)}")
+                uiMsg { it.onLiveClear() }
+                continue
+            }
             val rej = SimulGate.reject(transcriptOut, audioMs, audioRms, recentTranscripts.toList())
             if (rej != null) {
                 LogBuf.log("段拒收($rej): ${transcriptOut.take(30)}")
