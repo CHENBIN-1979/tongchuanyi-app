@@ -164,6 +164,14 @@ object LanSmoke {
                     Log.i(TAG, "L-H lid ok=$okH zh->$detZh id->$detId " +
                         "${System.currentTimeMillis() - tp}ms")
                     if (!okH) pass = false
+                    // L-I 语言字段（v0.5.6.7 间隙幻听白名单闸判据链路）：
+                    // transcribeOut(auto) 应带出 zh/id 的 language+prob。
+                    val oZ = LanEngine.transcribeOut(fzp, "auto", null, fzp.size * 1000L / 16000)
+                    val oI = LanEngine.transcribeOut(idp, "auto", null, idp.size * 1000L / 16000)
+                    val okI = oZ?.lang == "zh" && oI?.lang == "id"
+                    Log.i(TAG, "L-I asr-lang ok=$okI zh->${oZ?.lang}(${oZ?.prob}) " +
+                        "id->${oI?.lang}(${oI?.prob})")
+                    if (!okI) pass = false
                 } else Log.i(TAG, "L-H lid skip (no zh raw)")
             } catch (t: Throwable) {
                 Log.i(TAG, "LAN-SMOKE exception: $t"); pass = false

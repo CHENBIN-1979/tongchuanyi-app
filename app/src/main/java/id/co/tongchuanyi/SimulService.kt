@@ -794,13 +794,17 @@ class SimulService : Service() {
             val svGate = lanEligible && (sessionAsrEngine == "zip-id+sv" ||
                 (sessionAutoDir && SenseVoiceEngine.ready()))
             var lanText: String? = null
+            var lanLangDet: String? = null   // v0.5.6.7 服务器 auto 语言判定（白名单闸）
+            var lanProb = 0.0
             var lanAsrPath = false
             var zhProbeId = false   // v0.5.6.5 zh2id 印尼语忽略探针结果
             val transcript: String = if (svGate) {
                 val svFirst = SenseVoiceEngine.transcribe(seg, pfHotwords)
                 if (LangGate.cjkCount(svFirst) >= 2) { svDirect = true; svFirst }
                 else {
-                    lanText = LanEngine.transcribe(seg, lanLang, null, audioMs)
+                    val out = LanEngine.transcribeOut(seg, lanLang, null, audioMs)
+                    lanText = out?.text
+                    lanLangDet = out?.lang; lanProb = out?.prob ?: 0.0
                     if (lanText == null) LogBuf.log("LAN-ASR 段失败→本段本地兜底")
                     lanAsrPath = lanText != null
                     lanText ?: if (sessionAsrEngine == "zip-id+sv")
@@ -808,7 +812,9 @@ class SimulService : Service() {
                     else WhisperEngine.transcribe(seg, srcLang, asrThreads, -1, prompt)
                 }
             } else if (lanEligible) {
-                lanText = LanEngine.transcribe(seg, lanLang, null, audioMs)
+                val out = LanEngine.transcribeOut(seg, lanLang, null, audioMs)
+                lanText = out?.text
+                lanLangDet = out?.lang; lanProb = out?.prob ?: 0.0
                 if (lanText == null) LogBuf.log("LAN-ASR 段失败→本段本地兜底")
                 lanAsrPath = lanText != null
                 lanText ?: when (sessionAsrEngine) {
@@ -877,8 +883,22 @@ class SimulService : Service() {
                 if (svDirect) " engine=sv-direct" else
                 if (sessionAsrEngine != "whisper") " engine=$sessionAsrEngine" else "")
             if (gen != sessionGen) return   // 推理回来发现会话已停：不再上屏/入队
+            // v0.5.6.7 间隙幻听语言白名单闸（用户选A：非 id/ms 一律不译）：会议
+            // 说话人换气的间隙，VAD 误切 1~2s 底噪段，whisper auto 随机幻听成
+            // 俄/日/德/西语"感谢收看"（实测置信 0.13~0.86 均可为幻听，置信度
+            // 分不开，语言是唯一可靠判据）。仅 LAN auto 路径生效；本地兜底 whisper
+            // 锁 id 无此现象；服务器没回语言码则 fail-open 不丢段。
+            if (direction == "id2zh" && lanAsrPath && !lanLangDet.isNullOrEmpty() &&
+                lanLangDet != "id" && lanLangDet != "ms") {
+                val tag = if (lanLangDet == "zh") "中文段忽略" else "间隙段忽略"
+                LogBuf.log("$tag(id2zh:${lanLangDet}" +
+                    String.format(java.util.Locale.US, "%.2f", lanProb) +
+                    "): ${transcriptOut.take(20)}")
+                uiMsg { it.onLiveClear() }
+                continue
+            }
             // v0.5.6.5 非源语言忽略（用户：id2zh 说中文别翻，zh2id 说印尼文别翻）：
-            // id2zh=LAN auto 返回的文本含汉字即丢；zh2id=服务器探针判 id 即丢。
+            // id2zh=LAN auto 返回的文本含汉字即丢（本地兜底路径仍靠它）；zh2id=服务器探针判 id 即丢。
             // 两条路都清掉 live 草稿卡（中文/印尼语音期间闪现的乱码草稿不留屏）。
             if (direction == "id2zh" && LangGate.cjkCount(transcriptOut) >= 2) {
                 LogBuf.log("中文段忽略(id2zh): ${transcriptOut.take(20)}")

@@ -82,7 +82,11 @@ object LanEngine {
 
     // ---------------- ASR ----------------
     /** 返回 null=传输失败（调用方回退本地）；""=服务端判无内容。 */
-    fun transcribe(pcm: FloatArray, lang: String, prompt: String?, audioMs: Long): String? {
+    // v0.5.6.7：/asr 响应里 language/language_prob 一并带出（间隙幻听语言白名单闸用）。
+    // 单独建类型而不是塞全局 volatile：asr worker 有多个，volatile 会串台。
+    data class AsrOut(val text: String, val lang: String, val prob: Double)
+
+    fun transcribeOut(pcm: FloatArray, lang: String, prompt: String?, audioMs: Long): AsrOut? {
         if (!asrAvailable()) return null
         var conn: HttpURLConnection? = null
         return try {
@@ -109,9 +113,10 @@ object LanEngine {
             }
             if (conn.responseCode != 200) throw java.io.IOException("http ${conn.responseCode}")
             val body = conn.bodyText()
-            val text = JSONObject(body).optString("text", "")
+            val jo = JSONObject(body)
             asrFails = 0
-            text
+            AsrOut(jo.optString("text", ""), jo.optString("language", ""),
+                jo.optDouble("language_prob", 0.0))
         } catch (t: Throwable) {
             asrFails++
             if (asrFails >= FAIL_LIMIT && asrCoolUntil < System.currentTimeMillis()) {
@@ -122,6 +127,10 @@ object LanEngine {
             null
         } finally { runCatching { conn?.disconnect() } }
     }
+
+    /** 兼容旧签名（冒烟/不关心语言的调用方）。 */
+    fun transcribe(pcm: FloatArray, lang: String, prompt: String?, audioMs: Long): String? =
+        transcribeOut(pcm, lang, prompt, audioMs)?.text
 
     /** v0.5.6.5 语言探针（zh2id 忽略印尼语段）：返回服务器 auto 判定的 ISO 语言码；
      *  null=失败（fail-open，调用方不丢段）。辅助链路：不计熔断计数，失败绝不拖累主 ASR。 */
